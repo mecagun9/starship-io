@@ -1,0 +1,822 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>STARSHIP.IO</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#060611; color:#fff; font-family:'Courier New',monospace; overflow:hidden; user-select:none; }
+canvas { display:block; position:fixed; inset:0; }
+#ui-canvas { pointer-events:none; z-index:5; }
+
+/* ── Lobby ── */
+#lobby {
+  position:fixed; inset:0; z-index:100;
+  display:flex; align-items:center; justify-content:center;
+  background:radial-gradient(ellipse at 50% 40%, #0d1535 0%, #060611 70%);
+}
+.lb { text-align:center; }
+.title {
+  font-size:clamp(36px,7vw,64px); font-weight:900; letter-spacing:10px;
+  color:#fff; text-shadow:0 0 40px #4488ff,0 0 80px #4488ff55;
+  margin-bottom:6px;
+}
+.sub { color:#4488ff66; font-size:12px; letter-spacing:5px; margin-bottom:36px; }
+.room-badge {
+  display:inline-block; border:1px solid #4488ff33; border-radius:6px;
+  padding:7px 18px; font-size:11px; color:#4488ff88; margin-bottom:30px;
+  letter-spacing:2px; background:#4488ff08;
+}
+.room-badge b { color:#4488ffcc; }
+#nameInput {
+  display:block; width:260px; margin:0 auto 16px;
+  background:#ffffff08; border:1px solid #4488ff44; border-radius:8px;
+  padding:13px 18px; font-size:15px; color:#fff; font-family:inherit;
+  text-align:center; outline:none; letter-spacing:3px; transition:border-color .2s;
+}
+#nameInput:focus { border-color:#4488ffaa; box-shadow:0 0 24px #4488ff22; }
+#nameInput::placeholder { color:#ffffff28; letter-spacing:2px; }
+#playBtn {
+  display:block; width:260px; margin:0 auto 20px;
+  background:linear-gradient(135deg,#1a44bb,#4488ff);
+  border:none; border-radius:8px; padding:13px; font-size:14px;
+  font-family:inherit; color:#fff; letter-spacing:5px; font-weight:700;
+  cursor:pointer; transition:all .2s; box-shadow:0 0 24px #4488ff44;
+}
+#playBtn:hover { transform:translateY(-2px); box-shadow:0 6px 32px #4488ff66; }
+#copyBtn {
+  font-size:10px; color:#ffffff33; cursor:pointer; letter-spacing:2px;
+  transition:color .2s; background:none; border:none; font-family:inherit;
+}
+#copyBtn:hover { color:#4488ffaa; }
+
+/* ── Death overlay ── */
+#death {
+  position:fixed; inset:0; z-index:80; display:none;
+  align-items:center; justify-content:center; flex-direction:column;
+  background:#00000088; backdrop-filter:blur(2px);
+}
+.d-title { font-size:44px; color:#ff4444; text-shadow:0 0 30px #ff444466; letter-spacing:5px; }
+
+/* ── Game Over overlay ── */
+#gameover {
+  position:fixed; inset:0; z-index:90; display:none;
+  align-items:center; justify-content:center; flex-direction:column;
+  background:#00000099; backdrop-filter:blur(4px);
+}
+.go-title { font-size:52px; font-weight:900; letter-spacing:8px; margin-bottom:10px; }
+.go-sub   { font-size:13px; letter-spacing:4px; color:#ffffff66; margin-bottom:6px; }
+.go-timer { font-size:11px; letter-spacing:3px; color:#ffffff44; }
+.d-by    { font-size:12px; color:#ffffff55; margin:8px 0 4px; letter-spacing:3px; }
+.d-timer { font-size:14px; color:#ffffff66; letter-spacing:3px; }
+</style>
+</head>
+<body>
+
+<!-- Lobby -->
+<div id="lobby">
+  <div class="lb">
+    <div class="title">STARSHIP.IO</div>
+    <div class="sub">TEAM · MINE · UPGRADE · DESTROY</div>
+    <div class="room-badge">ROOM: <b id="roomDisplay">------</b></div>
+    <input id="nameInput" type="text" placeholder="CALLSIGN" maxlength="14" autocomplete="off" spellcheck="false">
+    <button id="playBtn">▶ LAUNCH</button>
+    <button id="copyBtn">🔗 Copy invite link</button>
+  </div>
+</div>
+
+<!-- Death screen -->
+<div id="death">
+  <div class="d-title">✦ DESTROYED ✦</div>
+  <div class="d-by" id="deathBy"></div>
+  <div class="d-timer" id="deathTimer">RESPAWNING IN 4s</div>
+</div>
+
+<!-- Game Over screen -->
+<div id="gameover">
+  <div class="go-title" id="goTitle">VICTORY</div>
+  <div class="go-sub"  id="goSub">BLUE TEAM WINS</div>
+  <div class="go-timer" id="goTimer">NEW ROUND IN 10s</div>
+</div>
+
+<!-- Game canvas -->
+<canvas id="gc"></canvas>
+<!-- UI canvas (HUD on top) -->
+<canvas id="ui-canvas"></canvas>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+'use strict';
+
+// ─── Room ID from URL hash ────────────────────────────────────────
+let roomId = location.hash.slice(1).replace(/[^a-zA-Z0-9]/g,'').slice(0,12);
+if (!roomId) {
+  roomId = Math.random().toString(36).slice(2,8).toUpperCase();
+  history.replaceState(null,'','#'+roomId);
+}
+document.getElementById('roomDisplay').textContent = roomId;
+
+document.getElementById('copyBtn').onclick = () => {
+  navigator.clipboard.writeText(location.href).catch(()=>{});
+  document.getElementById('copyBtn').textContent = '✅ Copied!';
+  setTimeout(()=>{ document.getElementById('copyBtn').textContent='🔗 Copy invite link'; }, 2000);
+};
+
+// ─── Canvas ──────────────────────────────────────────────────────
+const gc  = document.getElementById('gc');
+const ctx = gc.getContext('2d');
+const uc  = document.getElementById('ui-canvas');
+const ux  = uc.getContext('2d');
+
+function resize() {
+  gc.width = uc.width = window.innerWidth;
+  gc.height= uc.height= window.innerHeight;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ─── State ───────────────────────────────────────────────────────
+const socket = io();
+let myId=null, myTeam=null, mapSize=4000;
+let bases=[], upgCosts=[];
+let gs=null;          // latest game state from server
+let cam={x:2000,y:2000};
+let camT={x:2000,y:2000};
+let started=false;
+let dead=false, respawnTs=0, killerName='';
+let gameOverActive=false, goResetTs=0;
+
+const TC = ['#4488ff','#ff4444'];
+const TN = ['BLUE','RED'];
+
+// Stars (parallax, screen-space)
+const STARS = Array.from({length:280}, ()=>({
+  sx: Math.random(),
+  sy: Math.random(),
+  r:  Math.random()*1.4+0.3,
+  a:  Math.random()*0.65+0.2,
+  p:  0.08 + Math.random()*0.35,
+}));
+
+// ─── Input ───────────────────────────────────────────────────────
+const keys = {};
+const inp = { up:false, down:false, left:false, right:false, angle:0, fire:false };
+
+function sendInp() { socket.emit('input', {...inp}); }
+
+document.addEventListener('keydown', e => {
+  if (!started) return;
+  if (e.key==='w'||e.key==='ArrowUp')    { inp.up=true;    sendInp(); }
+  if (e.key==='s'||e.key==='ArrowDown')  { inp.down=true;  sendInp(); }
+  if (e.key==='a'||e.key==='ArrowLeft')  { inp.left=true;  sendInp(); }
+  if (e.key==='d'||e.key==='ArrowRight') { inp.right=true; sendInp(); }
+  // Upgrade hotkeys 1-4 (near base)
+  const upMap = {'1':'speed','2':'damage','3':'fireRate','4':'maxHp'};
+  if (upMap[e.key] && nearBase()) socket.emit('upgrade', upMap[e.key]);
+});
+document.addEventListener('keyup', e => {
+  if (!started) return;
+  if (e.key==='w'||e.key==='ArrowUp')    { inp.up=false;    sendInp(); }
+  if (e.key==='s'||e.key==='ArrowDown')  { inp.down=false;  sendInp(); }
+  if (e.key==='a'||e.key==='ArrowLeft')  { inp.left=false;  sendInp(); }
+  if (e.key==='d'||e.key==='ArrowRight') { inp.right=false; sendInp(); }
+});
+document.addEventListener('mousemove', e => {
+  if (!started) return;
+  const me = getMe();
+  if (!me) return;
+  const wx = cam.x + (e.clientX - gc.width/2);
+  const wy = cam.y + (e.clientY - gc.height/2);
+  inp.angle = Math.atan2(wy - me.y, wx - me.x);
+  sendInp();
+});
+document.addEventListener('mousedown', e => {
+  if (!started || e.button!==0) return;
+  inp.fire=true; sendInp();
+});
+document.addEventListener('mouseup', e => {
+  if (!started || e.button!==0) return;
+  inp.fire=false; sendInp();
+});
+document.addEventListener('contextmenu', e=>e.preventDefault());
+
+// ─── Socket events ───────────────────────────────────────────────
+socket.on('init', d => {
+  myId=d.id; myTeam=d.team; mapSize=d.map; bases=d.bases; upgCosts=d.costs;
+  const b = bases[myTeam];
+  cam.x=b.x; cam.y=b.y; camT.x=b.x; camT.y=b.y;
+  document.getElementById('lobby').style.display='none';
+  started=true;
+});
+
+socket.on('gs', state => {
+  gs=state;
+  const me=getMe();
+  if (me) { camT.x=me.x; camT.y=me.y; }
+  // Death handling
+  if (me && !me.alive && !dead) {
+    dead=true; respawnTs=Date.now()+4100;
+    showDeath();
+  }
+  if (me?.alive && dead) { dead=false; hideDeath(); }
+});
+
+socket.on('upg', d => {
+  // Could flash an upgrade indicator here
+});
+
+socket.on('died', d => {
+  killerName = d.by;
+});
+
+socket.on('gameover', d => {
+  gameOverActive = true;
+  goResetTs = Date.now() + 10000;
+  const wt = d.winner;
+  const el = document.getElementById('gameover');
+  const title = document.getElementById('goTitle');
+  const sub   = document.getElementById('goSub');
+  title.textContent = '★ VICTORY ★';
+  title.style.color = TC[wt];
+  title.style.textShadow = `0 0 40px ${TC[wt]}88`;
+  sub.textContent  = TN[wt] + ' TEAM WINS';
+  sub.style.color  = TC[wt] + '99';
+  el.style.display = 'flex';
+});
+
+socket.on('reset', () => {
+  gameOverActive = false;
+  document.getElementById('gameover').style.display = 'none';
+});
+
+// ─── Lobby ───────────────────────────────────────────────────────
+function join() {
+  const name = document.getElementById('nameInput').value.trim() || 'PILOT';
+  socket.emit('join', { roomId, name });
+}
+document.getElementById('playBtn').onclick = join;
+document.getElementById('nameInput').addEventListener('keydown', e => {
+  if (e.key==='Enter') join();
+});
+
+// ─── Helpers ─────────────────────────────────────────────────────
+function getMe() {
+  return gs?.players.find(p=>p.id===myId) ?? null;
+}
+function nearBase() {
+  const me=getMe(), b=bases[myTeam];
+  if (!me || !b) return false;
+  return Math.hypot(me.x-b.x, me.y-b.y) < 170;
+}
+function w2s(wx,wy) {      // world → screen
+  return { x: wx-cam.x+gc.width/2, y: wy-cam.y+gc.height/2 };
+}
+function onScreen(wx,wy,m=80) {
+  const s=w2s(wx,wy);
+  return s.x>-m&&s.x<gc.width+m&&s.y>-m&&s.y<gc.height+m;
+}
+
+// ─── Death UI ────────────────────────────────────────────────────
+function showDeath() {
+  const el=document.getElementById('death');
+  el.style.display='flex';
+  document.getElementById('deathBy').textContent =
+    killerName ? `KILLED BY ${killerName}` : '';
+}
+function hideDeath() {
+  document.getElementById('death').style.display='none';
+}
+function updateDeathTimer() {
+  if (!dead) return;
+  const s=Math.max(0,Math.ceil((respawnTs-Date.now())/1000));
+  document.getElementById('deathTimer').textContent =
+    s>0 ? `RESPAWNING IN ${s}s` : 'BACK IN ACTION...';
+}
+
+// ─── Draw: Zone ──────────────────────────────────────────────────
+function drawZone() {
+  if (!gs?.zone) return;
+  const zp = gs.zone.progress;
+  const zr = 160;
+  const wx = mapSize / 2, wy = mapSize / 2;
+  if (!onScreen(wx, wy, zr + 40)) return;
+  const {x, y} = w2s(wx, wy);
+
+  const zCol = zp >= 0.05 ? TC[0] : zp <= -0.05 ? TC[1] : '#aaccff';
+
+  // Background glow
+  const grad = ctx.createRadialGradient(x, y, 0, x, y, zr);
+  grad.addColorStop(0, zCol + '14');
+  grad.addColorStop(1, 'transparent');
+  ctx.beginPath(); ctx.arc(x, y, zr, 0, Math.PI*2);
+  ctx.fillStyle = grad; ctx.fill();
+
+  // Dashed border ring
+  ctx.save();
+  ctx.setLineDash([10, 8]);
+  ctx.beginPath(); ctx.arc(x, y, zr, 0, Math.PI*2);
+  ctx.strokeStyle = zCol + '44'; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  // Capture progress arc (outer ring)
+  if (Math.abs(zp) > 0.02) {
+    const startA = -Math.PI / 2;
+    ctx.beginPath();
+    ctx.arc(x, y, zr + 7, startA, startA + Math.abs(zp) * Math.PI * 2, false);
+    ctx.strokeStyle = zCol + 'cc';
+    ctx.lineWidth = 5;
+    ctx.shadowColor = zCol; ctx.shadowBlur = 14;
+    ctx.stroke(); ctx.shadowBlur = 0;
+  }
+
+  // Center pulse dot
+  const pulse = 0.7 + Math.sin(Date.now() * 0.004) * 0.3;
+  ctx.beginPath(); ctx.arc(x, y, 9 * pulse, 0, Math.PI*2);
+  ctx.fillStyle = zCol;
+  ctx.shadowColor = zCol; ctx.shadowBlur = 20;
+  ctx.fill(); ctx.shadowBlur = 0;
+
+  // Zone label
+  ctx.fillStyle = zCol + 'aa';
+  ctx.font = 'bold 9px Courier New';
+  ctx.textAlign = 'center';
+  if      (zp >= 1)  ctx.fillText('◆ BLUE ZONE · HEALING', x, y + zr + 18);
+  else if (zp <= -1) ctx.fillText('◆ RED ZONE · HEALING',  x, y + zr + 18);
+  else               ctx.fillText('◈ CAPTURE ZONE',        x, y + zr + 18);
+  ctx.textAlign = 'left';
+}
+
+// ─── Draw: Stars ─────────────────────────────────────────────────
+function drawStars() {
+  const W=gc.width, H=gc.height;
+  for (const s of STARS) {
+    const px = ((s.sx-(cam.x/mapSize)*s.p)%1+2)%1*W;
+    const py = ((s.sy-(cam.y/mapSize)*s.p)%1+2)%1*H;
+    ctx.beginPath();
+    ctx.arc(px, py, s.r, 0, Math.PI*2);
+    ctx.fillStyle=`rgba(255,255,255,${s.a})`;
+    ctx.fill();
+  }
+}
+
+// ─── Draw: Grid ──────────────────────────────────────────────────
+function drawGrid() {
+  const G=200;
+  ctx.strokeStyle='#ffffff07'; ctx.lineWidth=1;
+  const ox=cam.x%G, oy=cam.y%G;
+  for(let x=-ox+gc.width/2%G-G; x<gc.width+G; x+=G) {
+    ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,gc.height); ctx.stroke();
+  }
+  for(let y=-oy+gc.height/2%G-G; y<gc.height+G; y+=G) {
+    ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(gc.width,y); ctx.stroke();
+  }
+}
+
+// ─── Draw: Map border ────────────────────────────────────────────
+function drawBorder() {
+  const tl=w2s(0,0), br=w2s(mapSize,mapSize);
+  ctx.strokeStyle='#4488ff1a'; ctx.lineWidth=3;
+  ctx.strokeRect(tl.x, tl.y, br.x-tl.x, br.y-tl.y);
+}
+
+// ─── Draw: Base ──────────────────────────────────────────────────
+function drawBase(base,team) {
+  if (!onScreen(base.x,base.y,250)) return;
+  const {x,y}=w2s(base.x,base.y);
+  const col=TC[team], r=78, n=6;
+  const t=Date.now()/1000;
+
+  // Ambient glow (pulsing)
+  const g=ctx.createRadialGradient(x,y,0,x,y,r*2.5);
+  g.addColorStop(0,col+'28');
+  g.addColorStop(1,'transparent');
+  ctx.beginPath(); ctx.arc(x,y,r*2.5,0,Math.PI*2);
+  ctx.fillStyle=g; ctx.fill();
+
+  // Rotating ring
+  ctx.save(); ctx.translate(x,y); ctx.rotate(t*0.4);
+  ctx.beginPath();
+  for(let i=0;i<n;i++){
+    const a=(i/n)*Math.PI*2;
+    const px=Math.cos(a)*r, py=Math.sin(a)*r;
+    i===0?ctx.moveTo(px,py):ctx.lineTo(px,py);
+  }
+  ctx.closePath();
+  ctx.strokeStyle=col; ctx.lineWidth=2;
+  ctx.shadowColor=col; ctx.shadowBlur=14;
+  ctx.stroke(); ctx.shadowBlur=0;
+  ctx.restore();
+
+  // Static hexagon (slightly smaller)
+  ctx.beginPath();
+  for(let i=0;i<n;i++){
+    const a=(i/n)*Math.PI*2-Math.PI/6;
+    const px=x+Math.cos(a)*(r*0.72), py=y+Math.sin(a)*(r*0.72);
+    i===0?ctx.moveTo(px,py):ctx.lineTo(px,py);
+  }
+  ctx.closePath();
+  ctx.fillStyle=col+'18'; ctx.fill();
+  ctx.strokeStyle=col+'99'; ctx.lineWidth=1.5; ctx.stroke();
+
+  // Core dot
+  ctx.beginPath(); ctx.arc(x,y,8,0,Math.PI*2);
+  ctx.fillStyle=col; ctx.fill();
+
+  // Label
+  ctx.fillStyle=col+'cc'; ctx.font='bold 10px Courier New';
+  ctx.textAlign='center';
+  ctx.fillText(TN[team]+' BASE', x, y+r+16);
+  ctx.textAlign='left';
+
+  // HP bar
+  if (gs?.baseHp) {
+    const hp    = gs.baseHp[team];
+    const maxHp = gs.baseMax || 4000;
+    const hpR   = Math.max(0, hp / maxHp);
+    const bw=90, bx=x-bw/2, by=y+r+22;
+    ctx.fillStyle='#ffffff15'; ctx.fillRect(bx,by,bw,4);
+    ctx.fillStyle = hpR>0.5 ? col : hpR>0.25 ? '#ffbb33' : '#ff4444';
+    ctx.fillRect(bx, by, bw*hpR, 4);
+    ctx.fillStyle='#ffffff44'; ctx.font='8px Courier New';
+    ctx.textAlign='center';
+    ctx.fillText(`${Math.ceil(hp)} / ${maxHp}`, x, by+13);
+    ctx.textAlign='left';
+  }
+
+  // Near-base heal indicator
+  const me=getMe();
+  if (me && Math.hypot(me.x-base.x,me.y-base.y)<160) {
+    ctx.fillStyle=col+'55'; ctx.font='9px Courier New';
+    ctx.textAlign='center';
+    ctx.fillText('⬡ HEALING', x, y+r+46);
+    ctx.textAlign='left';
+  }
+}
+
+// ─── Draw: Asteroid ──────────────────────────────────────────────
+function drawAsteroid(a) {
+  if (!onScreen(a.x,a.y,a.size+20)) return;
+  const {x,y}=w2s(a.x,a.y);
+  const hpR = a.hp/a.maxHp;
+  const br = 0.35+hpR*0.45;
+
+  ctx.beginPath();
+  const pts=9;
+  for(let i=0;i<pts;i++){
+    const ang=(i/pts)*Math.PI*2;
+    const jit = 0.65 + ((a.id*7+i*13)%100)/250;
+    const r=a.size*jit;
+    i===0
+      ? ctx.moveTo(x+Math.cos(ang)*r, y+Math.sin(ang)*r)
+      : ctx.lineTo(x+Math.cos(ang)*r, y+Math.sin(ang)*r);
+  }
+  ctx.closePath();
+  const c=Math.floor(br*130);
+  ctx.fillStyle=`rgb(${c},${c-5},${c-15})`;
+  ctx.strokeStyle=`rgba(255,255,255,${br*0.25})`;
+  ctx.lineWidth=1;
+  ctx.fill(); ctx.stroke();
+
+  // Mineral glint
+  if (hpR < 0.85) {
+    ctx.fillStyle='#00ffcc55';
+    ctx.beginPath();
+    ctx.arc(x+a.size*0.25, y-a.size*0.2, 2.5, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  // HP bar (when being mined)
+  if (hpR < 0.99) {
+    const bw=a.size*1.6, bx=x-bw/2, by=y+a.size+5;
+    ctx.fillStyle='#ffffff18';
+    ctx.fillRect(bx,by,bw,3);
+    ctx.fillStyle='#00ffcc';
+    ctx.fillRect(bx,by,bw*hpR,3);
+  }
+}
+
+// ─── Draw: Ship ──────────────────────────────────────────────────
+function drawShip(p, isMe) {
+  if (!onScreen(p.x,p.y,50)) return;
+  const {x,y}=w2s(p.x,p.y);
+  const col=TC[p.team];
+  const sz=isMe?21:17;
+
+  ctx.save();
+  ctx.translate(x,y);
+  ctx.rotate(p.angle);
+
+  if (isMe) { ctx.shadowColor=col; ctx.shadowBlur=22; }
+
+  // Body
+  ctx.beginPath();
+  ctx.moveTo(sz, 0);
+  ctx.lineTo(-sz*0.55, -sz*0.62);
+  ctx.lineTo(-sz*0.28, 0);
+  ctx.lineTo(-sz*0.55,  sz*0.62);
+  ctx.closePath();
+  ctx.fillStyle = isMe ? col : col+'bb';
+  ctx.fill();
+
+  // Cockpit highlight
+  ctx.beginPath();
+  ctx.moveTo(sz*0.25, 0);
+  ctx.lineTo(-sz*0.35, -sz*0.32);
+  ctx.lineTo(-sz*0.18, 0);
+  ctx.lineTo(-sz*0.35,  sz*0.32);
+  ctx.closePath();
+  ctx.fillStyle='#ffffff28';
+  ctx.fill();
+
+  // Engine glow (back)
+  if (inp.up||inp.down||inp.left||inp.right) {
+    ctx.beginPath();
+    ctx.arc(-sz*0.28, 0, 6, 0, Math.PI*2);
+    ctx.fillStyle=col+'88';
+    ctx.fill();
+  }
+
+  ctx.shadowBlur=0;
+  ctx.restore();
+
+  // Name tag
+  ctx.fillStyle='#ffffff77';
+  ctx.font=(isMe?'bold ':'')+`10px Courier New`;
+  ctx.textAlign='center';
+  ctx.fillText(p.name, x, y-sz-7);
+  ctx.textAlign='left';
+
+  // HP bar
+  const bw=38, bx=x-bw/2, by=y+sz+5;
+  const hpR=p.hp/p.maxHp;
+  ctx.fillStyle='#ffffff15';
+  ctx.fillRect(bx,by,bw,3);
+  ctx.fillStyle= hpR>.55?'#44ff88': hpR>.25?'#ffbb33':'#ff4444';
+  ctx.fillRect(bx,by,bw*Math.max(0,hpR),3);
+}
+
+// ─── Draw: Bullet ────────────────────────────────────────────────
+function drawBullet(b) {
+  if (!onScreen(b.x,b.y,12)) return;
+  const {x,y}=w2s(b.x,b.y);
+  const col=TC[b.team];
+  ctx.beginPath();
+  ctx.arc(x,y,4,0,Math.PI*2);
+  ctx.fillStyle=col;
+  ctx.shadowColor=col; ctx.shadowBlur=10;
+  ctx.fill(); ctx.shadowBlur=0;
+}
+
+// ─── HUD ─────────────────────────────────────────────────────────
+function drawHUD() {
+  ux.clearRect(0,0,uc.width,uc.height);
+  const me=getMe(); if (!me) return;
+  const W=uc.width, H=uc.height;
+  const pad=14, col=TC[myTeam];
+
+  // ─ Top-left panel ─
+  rr(ux, pad,pad, 166,88, 8);
+  ux.fillStyle='#00000066'; ux.fill();
+  ux.strokeStyle=col+'44'; ux.lineWidth=1; ux.stroke();
+
+  ux.fillStyle=col;
+  ux.font='bold 9px Courier New';
+  ux.fillText('⬡ TEAM '+TN[myTeam], pad+12, pad+17);
+
+  // HP bar
+  const hpR=Math.max(0,me.hp/me.maxHp);
+  const hpCol= hpR>.55?'#44ff88': hpR>.25?'#ffbb33':'#ff4444';
+  ux.fillStyle='#ffffff1a';
+  ux.fillRect(pad+12, pad+26, 140, 7);
+  ux.fillStyle=hpCol;
+  ux.fillRect(pad+12, pad+26, 140*hpR, 7);
+  ux.fillStyle='#ffffff55';
+  ux.font='8px Courier New';
+  ux.fillText(`HP  ${Math.ceil(me.hp)} / ${me.maxHp}`, pad+12, pad+48);
+
+  // Crystals
+  ux.fillStyle='#00ffcc';
+  ux.font='bold 12px Courier New';
+  ux.fillText(`◆ ${me.crystals}`, pad+12, pad+68);
+
+  // Score
+  ux.fillStyle='#ffffff44';
+  ux.font='8px Courier New';
+  ux.fillText(`SCORE ${me.score}  KILLS ${me.kills||0}`, pad+12, pad+82);
+
+  // ─ Leaderboard (top-right) ─
+  if (gs) {
+    const sorted=[...gs.players].sort((a,b)=>b.score-a.score).slice(0,8);
+    const lw=168, lx=W-lw-pad;
+    rr(ux, lx,pad, lw, 26+sorted.length*18, 8);
+    ux.fillStyle='#00000066'; ux.fill();
+    ux.strokeStyle='#ffffff18'; ux.lineWidth=1; ux.stroke();
+
+    ux.fillStyle='#ffffff44'; ux.font='bold 9px Courier New';
+    ux.fillText('  LEADERBOARD', lx+8, pad+14);
+
+    sorted.forEach((p,i)=>{
+      const ly=pad+26+i*18;
+      const isme=p.id===myId;
+      ux.fillStyle= isme ? TC[p.team] : '#ffffff55';
+      ux.font=(isme?'bold ':'')+`9px Courier New`;
+      const nm=p.name.length>9?p.name.slice(0,8)+'…':p.name;
+      ux.fillText(`${i+1}. ${nm}`, lx+8, ly);
+      ux.textAlign='right';
+      ux.fillText(p.score, lx+lw-8, ly);
+      ux.textAlign='left';
+    });
+  }
+
+  // ─ Upgrades panel (bottom-left) ─
+  const STATS=[
+    {k:'speed',    ico:'💨', label:'SPEED'},
+    {k:'damage',   ico:'🔫', label:'DMG  '},
+    {k:'fireRate', ico:'⚡', label:'RATE '},
+    {k:'maxHp',    ico:'🛡', label:'SHIELD'},
+  ];
+  const nb=nearBase();
+  const upH=40+STATS.length*22;
+  const ux0=pad, uy0=H-upH-pad;
+
+  rr(ux, ux0,uy0, 158,upH, 8);
+  ux.fillStyle='#00000066'; ux.fill();
+  ux.strokeStyle='#ffffff18'; ux.lineWidth=1; ux.stroke();
+
+  ux.fillStyle='#ffffff44'; ux.font='bold 9px Courier New';
+  ux.fillText('UPGRADES', ux0+10, uy0+14);
+  if (nb) {
+    ux.fillStyle='#00ffcc88'; ux.font='8px Courier New';
+    ux.fillText('Keys 1-4 to upgrade', ux0+10, uy0+26);
+  }
+
+  STATS.forEach((s,i)=>{
+    const ly=uy0+38+i*22;
+    const lvl=(me.upgrades?.[s.k]||0);
+    const cost=lvl<5?upgCosts[lvl]:null;
+    const canUp=nb&&cost!==null&&me.crystals>=cost;
+
+    ux.fillStyle=canUp?'#00ffcc':nb?'#ffffff77':'#ffffff44';
+    ux.font=(canUp?'bold ':'')+`10px Courier New`;
+    ux.fillText(`${i+1} ${s.label}`, ux0+10, ly+12);
+
+    // Level pips
+    for(let j=0;j<5;j++){
+      const px=ux0+88+j*13;
+      ux.beginPath(); ux.arc(px,ly+8,4,0,Math.PI*2);
+      ux.fillStyle=j<lvl?col:'#ffffff18';
+      ux.fill();
+    }
+
+    if (nb && cost!==null) {
+      ux.fillStyle=canUp?'#00ffccaa':'#ffffff33';
+      ux.font='8px Courier New';
+      ux.textAlign='right';
+      ux.fillText('◆'+cost, ux0+155, ly+12);
+      ux.textAlign='left';
+    }
+  });
+
+  // ─ Near-base banner ─
+  if (nb) {
+    ux.fillStyle='#00ffcc22';
+    ux.fillRect(0, H-26, W, 26);
+    ux.fillStyle='#00ffccaa'; ux.font='bold 10px Courier New';
+    ux.textAlign='center';
+    ux.fillText('⬡ BASE ZONE  —  HEALING ACTIVE  —  KEYS 1-4 : UPGRADE', W/2, H-10);
+    ux.textAlign='left';
+  }
+
+  // ─ Zone status (top center) ─
+  if (gs?.zone) {
+    const zp  = gs.zone.progress;
+    const zw  = 130, zh = 36, zx = W/2 - zw/2;
+    rr(ux, zx, pad, zw, zh, 6);
+    ux.fillStyle='#00000066'; ux.fill();
+    ux.strokeStyle='#ffffff14'; ux.lineWidth=1; ux.stroke();
+
+    // Progress bar
+    const barW=zw-16, barX=zx+8, barY=pad+22;
+    ux.fillStyle='#ffffff15'; ux.fillRect(barX,barY,barW,4);
+    const half=barW/2;
+    if (zp>0) { ux.fillStyle=TC[0]; ux.fillRect(barX+half-half*zp, barY, half*zp, 4); }
+    else if (zp<0) { ux.fillStyle=TC[1]; ux.fillRect(barX+half, barY, half*(-zp), 4); }
+    ux.fillStyle='#ffffff55'; ux.fillRect(barX+half-1, barY-2, 2, 8);
+
+    // Label
+    let zLabel='◈ ZONE', zLCol='#ffffff66';
+    if      (zp>=1)  { zLabel='◆ BLUE ZONE  ▲ HEAL'; zLCol=TC[0]; }
+    else if (zp<=-1) { zLabel='◆ RED ZONE  ▲ HEAL';  zLCol=TC[1]; }
+    ux.fillStyle=zLCol; ux.font='bold 8px Courier New';
+    ux.textAlign='center'; ux.fillText(zLabel, W/2, pad+14); ux.textAlign='left';
+  }
+
+  // ─ Minimap (bottom-right) ─
+  const MM=110, mx=W-MM-pad, my=H-MM-pad;
+  ux.fillStyle='#00000077';
+  ux.fillRect(mx,my,MM,MM);
+  ux.strokeStyle='#ffffff22'; ux.lineWidth=1;
+  ux.strokeRect(mx,my,MM,MM);
+
+  const sc=MM/mapSize;
+  if (gs) {
+    // Asteroids
+    ux.fillStyle='#666';
+    for(const a of gs.asteroids){
+      ux.fillRect(mx+a.x*sc-1, my+a.y*sc-1, 2, 2);
+    }
+    // Bases
+    bases.forEach((b,i)=>{
+      ux.beginPath(); ux.arc(mx+b.x*sc, my+b.y*sc, 5, 0, Math.PI*2);
+      ux.fillStyle=TC[i]+'88'; ux.fill();
+      ux.strokeStyle=TC[i]; ux.lineWidth=1; ux.stroke();
+    });
+    // Players
+    for(const p of gs.players){
+      if (!p.alive) continue;
+      ux.beginPath();
+      ux.arc(mx+p.x*sc, my+p.y*sc, p.id===myId?4.5:3, 0, Math.PI*2);
+      ux.fillStyle=p.id===myId?'#fff':TC[p.team];
+      ux.fill();
+    }
+  }
+  // Map label
+  ux.fillStyle='#ffffff33'; ux.font='8px Courier New';
+  ux.fillText('MAP', mx+4, my+10);
+
+  // ─ Controls hint (first 15s) ─
+  const me2=getMe();
+  if (me2 && me2.score<10) {
+    ux.fillStyle='#ffffff33'; ux.font='9px Courier New';
+    ux.textAlign='center';
+    ux.fillText('WASD · move    MOUSE · aim    HOLD CLICK · fire    APPROACH BASE · heal/upgrade', W/2, H-40);
+    ux.textAlign='left';
+  }
+}
+
+// ─── roundRect helper ────────────────────────────────────────────
+function rr(c,x,y,w,h,r){
+  c.beginPath();
+  c.moveTo(x+r,y); c.lineTo(x+w-r,y);
+  c.quadraticCurveTo(x+w,y,x+w,y+r);
+  c.lineTo(x+w,y+h-r);
+  c.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  c.lineTo(x+r,y+h);
+  c.quadraticCurveTo(x,y+h,x,y+h-r);
+  c.lineTo(x,y+r);
+  c.quadraticCurveTo(x,y,x+r,y);
+  c.closePath();
+}
+
+// ─── Game render loop ────────────────────────────────────────────
+function render() {
+  // Smooth camera
+  cam.x += (camT.x - cam.x) * 0.09;
+  cam.y += (camT.y - cam.y) * 0.09;
+
+  // Background
+  ctx.fillStyle='#07071b';
+  ctx.fillRect(0,0,gc.width,gc.height);
+
+  drawStars();
+  drawGrid();
+  drawBorder();
+
+  if (gs) {
+    // Bases
+    bases.forEach((b,i)=>drawBase(b,i));
+    // Zone (center capture)
+    drawZone();
+    // Asteroids
+    gs.asteroids.forEach(drawAsteroid);
+    // Bullets
+    gs.bullets.forEach(drawBullet);
+    // Ships — enemies, then self on top
+    const me=getMe();
+    for(const p of gs.players){
+      if(!p.alive||p.id===myId) continue;
+      drawShip(p,false);
+    }
+    if(me?.alive) drawShip(me,true);
+  }
+
+  drawHUD();
+
+  // Death timer update
+  if (dead) updateDeathTimer();
+
+  // Gameover countdown
+  if (gameOverActive) {
+    const s = Math.max(0, Math.ceil((goResetTs - Date.now()) / 1000));
+    document.getElementById('goTimer').textContent =
+      s > 0 ? `NEW ROUND IN ${s}s` : 'RESTARTING...';
+  }
+
+  requestAnimationFrame(render);
+}
+requestAnimationFrame(render);
+</script>
+</body>
+</html>
